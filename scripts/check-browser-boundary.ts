@@ -5,6 +5,8 @@ import ts from "typescript";
 const failures: string[] = [];
 const privateModule =
   /^\$env\/(?:static|dynamic)\/private$|^\$lib\/server(?:\/|$)|(?:^|\/)\+[^/]+\.server(?:\.|$)/;
+const networkApis = new Set(["fetch", "XMLHttpRequest", "WebSocket", "EventSource", "sendBeacon"]);
+const referenceRates = path.join("src", "lib", "utils", "exchange-rate.ts");
 const serverRoute = /^\+(?:server\.|.*\.server\.)/;
 
 function checkImports(file: ts.SourceFile, label: string) {
@@ -21,6 +23,15 @@ function checkImports(file: ts.SourceFile, label: string) {
     }
     if (module && ts.isStringLiteralLike(module) && privateModule.test(module.text)) {
       failures.push(`${label}: private module ${module.text} in browser source`);
+    }
+    if (label !== referenceRates && ts.isIdentifier(node) && networkApis.has(node.text)) {
+      const parent = node.parent;
+      const propertyKey = ts.isPropertyAssignment(parent) && parent.name === node;
+      if (!propertyKey) {
+        failures.push(
+          `${label}: route public reference requests through a reviewed data module (${node.text})`,
+        );
+      }
     }
     ts.forEachChild(node, visit);
   }
