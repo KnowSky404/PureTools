@@ -116,3 +116,26 @@ test("converts locally, swaps currencies, and falls back to cached rates", async
   await page.getByRole("button", { name: "Refresh rates" }).click();
   await expect(page.getByText("Rate date").locator("..").getByText("2026-07-20")).toBeVisible();
 });
+
+test("uses fresh rates when browser storage refuses cache writes", async ({ page }) => {
+  await page.addInitScript(() => {
+    const write = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (key, value) {
+      if (key === "puretools:exchange-rates:v1") {
+        throw new DOMException("Cache write denied.", "QuotaExceededError");
+      }
+      return write.call(this, key, value);
+    };
+  });
+  await page.route("https://api.frankfurter.dev/v1/latest?base=EUR", (route) =>
+    route.fulfill({
+      json: providerResponse,
+      headers: { "access-control-allow-origin": "*" },
+    }),
+  );
+  await page.goto("/exchange-rate");
+  await page.getByLabel("Amount").fill("12");
+  await expect(page.getByText("1 USD = 0.83333333 EUR")).toBeVisible();
+  await expect(page.getByText("€10.00", { exact: true })).toBeVisible();
+  await expect(page.getByText("Could not refresh rates")).toHaveCount(0);
+});
