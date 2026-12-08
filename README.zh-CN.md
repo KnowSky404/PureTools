@@ -92,8 +92,6 @@ bun run dev
 
 - [生图高清原件](static/brand/puretools-logo-original.png)
 - [网站生产版 Logo](static/brand/puretools-logo.png)
-- [初始生图提示词](docs/brand/puretools-logo-prompt.txt)
-- [精修提示词](docs/brand/puretools-logo-refinement-prompt.txt)
 
 ## 许可证
 

@@ -97,8 +97,6 @@ bun run dev
 
 - [Generated high-resolution logo original](static/brand/puretools-logo-original.png)
 - [Production logo](static/brand/puretools-logo.png)
-- [Generation prompt](docs/brand/puretools-logo-prompt.txt)
-- [Refinement prompt](docs/brand/puretools-logo-refinement-prompt.txt)
 
 ## License
 
