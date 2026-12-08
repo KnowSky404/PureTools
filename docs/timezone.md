@@ -92,30 +92,3 @@ Triggers expose `aria-expanded`/`aria-controls`; current tool links expose `aria
 Click toggles the disclosure; ArrowDown opens and focuses its first link. Escape and the close
 button restore trigger focus. Outside clicks, leaving the disclosure by keyboard, responsive
 mode changes and completed navigations close it. `/` focuses search outside editable inputs.
-
-## Verification
-
-`timezone.test.ts` covers the examples, date validation, all runtime-enumerated regions in
-winter/summer, UTC and fixed/region round trips, fractional offsets, DST gaps/overlaps in
-America/Europe/Australia, Lord Howe half-hour changes, the Apia skipped day, Kwajalein's
-23-hour overlap, historical second offsets, preference validation and enumeration fallback.
-
-`timezone.e2e.ts` exercises device time zone detection, exact default city dates/offsets,
-conversion and swaps, DST instance choice, searchable city management/persistence, blocked
-storage, capability fallback, clipboard success/failure, request privacy, hydration, live
-timer pause/resume and navigation cleanup. `navigation.e2e.ts` covers 320, 375, 768, 1024,
-1280 and 1440px in light/dark themes, every homepage tool's navigation path, current route,
-keyboard focus, dismissal, mobile scrolling and global search matching.
-
-Run the project's required gates:
-
-```sh
-bun run lint:fix
-bun run check
-bun run lint
-bun run test:unit
-bun run test:e2e
-bun run build
-```
-
-Actual execution results and environment limits are recorded in `log.md` for this iteration.
