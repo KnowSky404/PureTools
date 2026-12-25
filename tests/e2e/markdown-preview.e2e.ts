@@ -765,3 +765,147 @@ test("discards stale file errors and clipboard results after later edits", async
   await expect(page.getByRole("alert")).toHaveCount(0);
   await expect(sourceInput(page)).toHaveValue("# Latest");
 });
+
+function diagram(source: string) {
+  return ["```mermaid", source, "```"].join("\n");
+}
+
+test("renders flowchart and graph directions, labels and Chinese subgraphs around a bad fence", async ({
+  page,
+}) => {
+  await openMarkdownPreview(page);
+  const branches = [
+    "flowchart TD",
+    '  subgraph local["本地预览"]',
+    '    A["开始"] --> B{"通过？"}',
+    '    B -->|是| C["继续"]',
+    '    B -.->|否| D["返回"]',
+    "  end",
+  ].join("\n");
+  const source = [
+    branches,
+    "flowchart TD\n A[",
+    "graph TD\n A-->B",
+    "flowchart LR\n A-->B",
+    "flowchart RL\n A-->B",
+    "flowchart TB\n A-->B",
+    "flowchart BT\n A-->B",
+  ]
+    .map(diagram)
+    .join("\n\n");
+  await sourceInput(page).fill(source);
+  const frame = previewFrame(page);
+  const diagrams = frame.locator("figure.diagram");
+  await expect(diagrams).toHaveCount(7, { timeout: 20000 });
+  await expect(diagrams.locator("svg")).toHaveCount(6);
+  await expect(diagrams.nth(1).locator(".mermaid-error")).toBeVisible();
+  await expect(diagrams.nth(1).locator("pre code")).toContainText("A[");
+  const first = diagrams.first().locator("svg");
+  for (const label of ["本地预览", "开始", "通过？", "是", "否", "继续", "返回"]) {
+    await expect(first).toContainText(label);
+  }
+  await expect(first.locator("foreignObject, script, image")).toHaveCount(0);
+  await page.getByRole("button", { name: "CommonMark" }).click();
+  await expect(frame.locator("pre code")).toHaveCount(7);
+  await expect(frame.locator("svg")).toHaveCount(0);
+  await expect(sourceInput(page)).toHaveValue(source);
+});
+
+test("reader reuses the sanitized document, fits diagrams and restores focus without parsing or transmitting source", async ({
+  page,
+}) => {
+  const marker = "local-only-marker-4857";
+  const requests: string[] = [];
+  page.on("request", (request) => requests.push(request.url(), request.postData() || ""));
+  await openMarkdownPreview(page);
+  await sourceInput(page).fill(
+    [
+      `# ${marker}`,
+      `![alt](https://example.invalid/${marker})`,
+      diagram(`flowchart LR\n ${Array.from({ length: 14 }, (_, i) => `step${i}`).join("-->")}`),
+    ].join("\n\n"),
+  );
+  await expect(previewFrame(page).locator("svg")).toBeVisible({ timeout: 20000 });
+  await page.evaluate(() => {
+    const original = DOMParser.prototype.parseFromString;
+    DOMParser.prototype.parseFromString = function (...args) {
+      document.body.dataset.reparsed = "true";
+      return original.apply(this, args);
+    };
+    Element.prototype.requestFullscreen = () => Promise.reject(new Error("denied"));
+  });
+  const opener = page.getByRole("button", { name: "Open reader" });
+  await opener.click();
+  const dialog = page.getByRole("dialog", { name: "Markdown reader" });
+  await expect(dialog.getByRole("button", { name: "Close" })).toBeFocused();
+  const iframe = dialog.locator("iframe");
+  await expect(iframe).toHaveAttribute(
+    "sandbox",
+    "allow-same-origin allow-popups allow-popups-to-escape-sandbox",
+  );
+  const reader = iframe.contentFrame();
+  await expect(reader.getByRole("heading")).toHaveText(marker);
+  await expect(reader.locator('meta[http-equiv="Content-Security-Policy"]')).toHaveAttribute(
+    "content",
+    /script-src 'none'; connect-src 'none'/,
+  );
+  const overflow = () =>
+    reader.locator(".diagram-scroll").evaluate((el) => el.scrollWidth - el.clientWidth);
+  expect(await overflow()).toBeLessThanOrEqual(1);
+  await dialog.getByRole("button", { name: "Fit diagrams" }).click();
+  expect(await overflow()).toBeGreaterThan(1);
+  const width = await dialog.evaluate((el) => el.clientWidth);
+  await dialog.getByRole("button", { name: "Wide" }).click();
+  expect(await dialog.evaluate((el) => el.clientWidth)).toBeGreaterThan(width);
+  await dialog.getByRole("button", { name: "Fullscreen" }).click();
+  await expect(dialog.getByRole("status")).toContainText("Fullscreen unavailable");
+  await expect(dialog.getByRole("button", { name: "Wide" })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  await reader.locator("summary").focus();
+  await page.keyboard.press("Escape");
+  await expect(opener).toBeFocused();
+  await expect(page.locator('iframe[title="Reading preview"]')).toHaveCount(0);
+  await expect(page.locator("body")).not.toHaveAttribute("data-reparsed", "true");
+  expect(requests.join(" ")).not.toContain(marker);
+  expect(page.url()).not.toContain(marker);
+});
+
+test("reader waits for manual refresh and supports mobile close and browser fullscreen", async ({
+  page,
+}) => {
+  await openMarkdownPreview(page);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await sourceInput(page).fill(`# Long\n\n${"x".repeat(65536)}`);
+  const opener = page.getByRole("button", { name: "Open reader" });
+  await opener.click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.locator("iframe")).toHaveCount(0);
+  await dialog.getByRole("button", { name: "Refresh preview" }).click();
+  await expect(dialog.frameLocator("iframe").getByRole("heading")).toHaveText("Long");
+  expect(await dialog.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+  await dialog.getByRole("button", { name: "Fullscreen" }).click();
+  await expect.poll(() => page.evaluate(() => Boolean(document.fullscreenElement))).toBe(true);
+  await dialog.getByRole("button", { name: "Exit fullscreen" }).click();
+  await expect.poll(() => page.evaluate(() => Boolean(document.fullscreenElement))).toBe(false);
+  await dialog.getByRole("button", { name: "Close" }).click();
+  await expect(opener).toBeFocused();
+  await opener.click();
+  await page.keyboard.press("Escape");
+  await expect(opener).toBeFocused();
+});
+
+test("keeps native text paste, selection and undo in the editor", async ({ page }) => {
+  await openMarkdownPreview(page);
+  const editor = sourceInput(page);
+  await editor.fill("# Read here");
+  await editor.evaluate((el: HTMLTextAreaElement) => el.setSelectionRange(2, 6));
+  await editor.press("ControlOrMeta+c");
+  await editor.evaluate((el: HTMLTextAreaElement) => el.setSelectionRange(7, 11));
+  await editor.press("ControlOrMeta+v");
+  await expect(editor).toHaveValue("# Read Read");
+  await expect(previewFrame(page).getByRole("heading")).toHaveText("Read Read");
+  await editor.press("ControlOrMeta+z");
+  await expect(editor).toHaveValue("# Read here");
+});

@@ -53,9 +53,12 @@ type Preview = { source: string; warnings: string[] };
 ## Diagram
 
 \`\`\`mermaid
-flowchart LR
-  source[Markdown source] --> parser[Local parser]
-  parser --> preview[Sandboxed preview]
+flowchart TD
+  source[Markdown source] --> parser{Valid diagram?}
+  subgraph Local preview
+    parser -->|Yes| preview[Sandboxed SVG]
+    parser -->|No| warning[Show source and warning]
+  end
 \`\`\`
 
 ## Block formula

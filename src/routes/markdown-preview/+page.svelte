@@ -1,5 +1,6 @@
 <script lang="ts">
 import {
+  BookOpen,
   Check,
   Clipboard,
   ClipboardPaste,
@@ -28,6 +29,8 @@ import {
 import type { MermaidRenderer } from "$lib/utils/markdown/mermaid-renderer";
 import { createRenderSession } from "$lib/utils/markdown/session";
 import { LIMITS } from "$lib/utils/markdown/types";
+
+import PreviewReader from "./PreviewReader.svelte";
 
 type Mode = "enhanced" | "commonmark";
 type Theme = "light" | "dark";
@@ -80,6 +83,8 @@ let warnings = $state<string[]>([]);
 let renderError = $state("");
 let isRendering = $state(false);
 let isComposing = $state(false);
+let readerOpen = $state(false);
+let readerButton: HTMLButtonElement;
 let manualRefreshNeeded = $state(false);
 let copied = $state(false);
 let copyError = $state("");
@@ -89,7 +94,7 @@ let fileInput = $state<HTMLInputElement | null>(null);
 const session = createRenderSession();
 // A failed read must not cancel a scheduled preview of the existing source.
 const reads = createRenderSession();
-let renderTimer: ReturnType<typeof setTimeout> | null = null;
+let renderTimer = $state<ReturnType<typeof setTimeout> | null>(null);
 let copyTimer: ReturnType<typeof setTimeout> | null = null;
 let downloadTimer: ReturnType<typeof setTimeout> | null = null;
 let renderMarkdown: RenderMarkdown | null = null;
@@ -118,7 +123,7 @@ const statusLabel = $derived.by(() => {
   if (manualRefreshNeeded) {
     return "Large document — refresh when ready";
   }
-  if (isRendering) {
+  if (isRendering || renderTimer || isComposing) {
     return "Rendering locally…";
   }
   if (warnings.length > 0) {
@@ -328,9 +333,9 @@ function handleModeChange(nextMode: Mode): void {
   invalidateAndSchedule(0);
 }
 
-function replaceSource(nextSource: string, action: string): boolean {
+function replaceSource(nextSource: string, action: string): void {
   if (source && source !== nextSource && !confirm(`Replace the current Markdown with ${action}?`)) {
-    return false;
+    return;
   }
   reads.invalidate();
   importError = "";
@@ -339,7 +344,6 @@ function replaceSource(nextSource: string, action: string): boolean {
     previewDocument = makeEmptyPreviewDocument(theme);
   }
   invalidateAndSchedule(0);
-  return true;
 }
 
 function handleExample(): void {
@@ -526,7 +530,11 @@ function handleRefresh(): void {
       {statusLabel}
       {#if warnings.length > 0}<span class="text-amber-600 dark:text-amber-400">{warnings.join(" ")}</span>{/if}
     </div>
-    <div class="flex items-center gap-2">
+    <div class="flex flex-wrap items-center gap-2">
+      <button class="toolbar-button" type="button" bind:this={readerButton} aria-haspopup="dialog" onclick={() => (readerOpen = true)} disabled={tooLarge}>
+        <BookOpen size={13} />
+        Open reader
+      </button>
       <button class="toolbar-button" type="button" onclick={handleRefresh} disabled={isRendering}>
         <RefreshCw size={13} />
         Refresh preview
@@ -604,6 +612,20 @@ function handleRefresh(): void {
     <p class="mt-3 border-t border-neutral-100 pt-3 text-neutral-400 dark:border-neutral-800">Renderer baseline: remark-parse 11.0.0, remark-gfm 4.0.1, KaTeX 0.19.0, Mermaid 12.1.0. All processing stays in this browser tab.</p>
   </details>
 </div>
+
+{#if readerOpen}
+  <PreviewReader
+    {previewDocument}
+    status={statusLabel}
+    error={renderError}
+    manual={manualRefreshNeeded}
+    refresh={handleRefresh}
+    close={() => {
+      readerOpen = false;
+      readerButton.focus();
+    }}
+  />
+{/if}
 
 <style>
   .toolbar-button {
