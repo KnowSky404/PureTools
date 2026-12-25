@@ -656,3 +656,112 @@ test.describe("Markdown Previewer", () => {
     await expect(previewFrame(page).locator("svg")).toBeVisible({ timeout: 20_000 });
   });
 });
+
+async function pasteFiles(page: Page, names: string[]) {
+  await sourceInput(page).evaluate((editor, names) => {
+    const data = new DataTransfer();
+    data.setData("text/plain", "ignore accompanying text");
+    for (const name of names) {
+      data.items.add(new File(["# 本地文件"], name));
+    }
+    editor.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, cancelable: true }));
+  }, names);
+}
+
+test("opens local files and pastes exactly one file before any accompanying text", async ({
+  page,
+}) => {
+  await openMarkdownPreview(page);
+  const chooser = page.waitForEvent("filechooser");
+  await page.getByRole("button", { name: "Open file" }).click();
+  await (await chooser).setFiles({
+    name: "notes.MD",
+    mimeType: "text/plain",
+    buffer: Buffer.from("# Local"),
+  });
+  await expect(sourceInput(page)).toHaveValue("# Local");
+  await pasteFiles(page, ["notes.markdown"]);
+  await expect(previewFrame(page).getByRole("heading")).toHaveText("本地文件");
+  await pasteFiles(page, ["a.md", "b.md"]);
+  await expect(page.getByRole("alert")).toContainText(/one Markdown file/);
+  await pasteFiles(page, ["bad.png"]);
+  await expect(page.getByRole("alert")).toContainText(/Choose a .md/);
+  await page.evaluate(() => {
+    File.prototype.arrayBuffer = async () => {
+      throw new Error("unreadable");
+    };
+  });
+  await pasteFiles(page, ["bad.md"]);
+  await expect(page.getByRole("alert")).toContainText(/could not read/i);
+  await expect(sourceInput(page)).toHaveValue("# 本地文件");
+});
+
+test("handles empty, denied and cancelled clipboard reads, then accepts plain text", async ({
+  page,
+}) => {
+  await openMarkdownPreview(page);
+  const paste = page.getByRole("button", { name: "Paste text" });
+  const editor = sourceInput(page);
+  await editor.fill("# Unchanged");
+  await page.evaluate(() => {
+    const values = [null, "", "# Cancel", "# Pasted"];
+    Object.defineProperty(navigator, "clipboard", {
+      value: {
+        readText: async () => {
+          const value = values.shift();
+          if (value === null) {
+            throw new Error("denied");
+          }
+          return value;
+        },
+      },
+    });
+  });
+  await paste.click();
+  await expect(page.getByRole("alert")).toContainText(/Ctrl\+V/);
+  await paste.click();
+  await expect(page.getByRole("alert")).toContainText(/no clipboard text/i);
+  page.removeAllListeners("dialog");
+  page.once("dialog", (dialog) => dialog.dismiss());
+  await paste.click();
+  await expect(editor).toHaveValue("# Unchanged");
+  await expect(previewFrame(page).getByRole("heading")).toHaveText("Unchanged");
+  page.once("dialog", (dialog) => dialog.accept());
+  await paste.click();
+  await expect(previewFrame(page).getByRole("heading")).toHaveText("Pasted");
+  await editor.evaluate((target) => {
+    const data = new DataTransfer();
+    data.setData("text/plain", "🙂".repeat(131072));
+    target.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, cancelable: true }));
+  });
+  await expect(page.getByRole("alert")).toContainText(/larger than/);
+  await expect(editor).toHaveValue("# Pasted");
+});
+
+test("discards stale file errors and clipboard results after later edits", async ({ page }) => {
+  await openMarkdownPreview(page);
+  await page.evaluate(() => {
+    File.prototype.arrayBuffer = () =>
+      new Promise((_, reject) => {
+        window.addEventListener("finish-file", () => reject(new Error()), { once: true });
+      });
+    Object.defineProperty(navigator, "clipboard", {
+      value: {
+        readText: () =>
+          new Promise((resolve) => {
+            window.addEventListener("finish-paste", () => resolve("stale"), { once: true });
+          }),
+      },
+    });
+  });
+  await pasteFiles(page, ["slow.md"]);
+  await page.getByRole("button", { name: "Paste text" }).click();
+  await sourceInput(page).fill("# Latest");
+  await page.evaluate(() => {
+    window.dispatchEvent(new Event("finish-file"));
+    window.dispatchEvent(new Event("finish-paste"));
+  });
+  await expect(previewFrame(page).getByRole("heading")).toHaveText("Latest");
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  await expect(sourceInput(page)).toHaveValue("# Latest");
+});
