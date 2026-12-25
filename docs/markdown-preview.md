@@ -41,3 +41,42 @@ Copy uses the browser Clipboard API. It requires the browser's secure-context/pe
 ## Deliberate non-goals
 
 The first release does not provide multi-document workspaces, cloud saving, collaboration, rich-text editing, Markdown fetched from a URL, HTML/PDF/Word export, arbitrary HTML, remote images, a plugin marketplace, or a complete implementation of every platform-specific Markdown extension.
+
+## SPEC — local input and reading view
+
+This is a good fit for the existing browser tool. The Markdown parser, isolated Mermaid 12.1 renderer and final sanitized document are already present. Reuse all three. Add no dependencies, persistence, remote render services or background clipboard polling.
+
+### Input contract
+
+- **Open file** and a file pasted in the editor accept one local UTF-8 `.md`, `.markdown` or `.txt` file, case-insensitively. A file takes priority over any accompanying clipboard text. Reject multiple files, invalid extensions, binary NULs, invalid UTF-8 and oversized files before replacement. Never interpret a pasted path or URL as an instruction to fetch content.
+- **Paste text** reads plain text only on explicit activation. Report empty, unsupported and denied reads with a keyboard paste alternative. Ordinary editor paste keeps native selection and undo behavior. Check the resulting UTF-8 size including the unselected text. Ignore HTML.
+- Ask before replacing different, nonempty content with a whole document. Cancel, read failure, or validation failure preserves the source and any scheduled preview. Later input, composition, another import or teardown supersedes pending reads, including errors. A read must never cancel a valid in-flight render.
+- Keep the 524,288-byte input ceiling, automatic rendering through 65,536 bytes, manual refresh above it and 300 ms typing debounce. Do not truncate user edits. Keep IME composition and stale-result protection.
+
+### Diagrams and reading
+
+- In Enhanced mode, put Mermaid syntax in a fenced `mermaid` block. Exercise `flowchart TD`, TB, BT, LR, RL and the `graph` alias with decisions, labelled branches, Chinese text, subgraphs and multiple blocks. Use the installed engine's grammar. Preserve source and isolate bad blocks. CommonMark shows code. Preserve the other supported families, all renderer limits, source guards, SVG filtering and both sandbox/CSP boundaries.
+- Provide a separate modal reading popup with normal and wide layouts. Request browser fullscreen only from a user gesture. If unavailable or denied, keep a usable wide view with visible feedback. Support Close and Escape, keyboard focus inside the popup and return to the opener. Keep the editor, existing views, pending work and inline scroll position intact.
+- The reader reuses the latest sanitized srcdoc. Mount its scriptless iframe only while open. No parsing, diagram generation or module loading for layout changes. Allow switching between natural size with local scrolling and fit-to-width without changing diagram aspect ratio. Retain readable natural size inline.
+- Use the same loading, error and manual-refresh states in the reader. A stale or oversized document must never be presented as current. No Markdown in request data, storage, navigation, logs or analytics.
+
+### Acceptance and performance
+
+Run Bun unit tests, browser-boundary and Svelte checks, production build and the existing Playwright suite. Add browser cases for the inputs, concurrency, strict rendering, layout, accessibility and network boundaries above. Measure synthetic production cold route to first preview, first diagram, warm edits, multiple diagrams, popup open and large manual refresh. Include the debounce in edit times. Check that plain Markdown fetches no optional math or diagram engines, large edits trigger no parse until refresh, and reader controls cause zero additional parser calls. Report the browser, fixture sizes and observations. Timing is diagnostic, not a CI threshold or a guarantee for pathological inputs.
+
+### Synthetic performance check
+
+Measured the production build on loopback with headless Chromium 149.0.7827.0, a 1366 × 800 viewport and three fresh browser contexts on one Linux runner. Each context started at the tool route. The endpoint was the preview iframe load with the expected heading and SVG count. Input timings include the 300 ms debounce. Manual timings start at the refresh click after a 500 ms idle check. Times are in milliseconds.
+
+| Interaction | Median | Range |
+| --- | ---: | ---: |
+| Navigation to default preview | 168 | 153–356 |
+| First four-node TD diagram | 793 | 782–974 |
+| Edit to five nodes, engine warm | 361 | 358–363 |
+| Five 12-node diagrams alternating LR and TD | 617 | 593–627 |
+| Open the reader on those five diagrams | 27 | 22–36 |
+| Automatic preview at 65,536 bytes | 344 | 339–359 |
+| Manual refresh at 65,537 bytes | 35 | 32–39 |
+| Manual refresh at 524,288 bytes | 197 | 196–212 |
+
+The size fixtures repeated short ASCII prose in paragraphs. Instrumenting the host's DOMParser showed no extra preview parse on reader open and none during the idle interval above 64 KiB. Each text refresh produced one parse. The default document requested no Mermaid frame. The first diagram loaded a roughly 5.19 MB uncompressed frame asset. Keep the lazy import, debounce and manual threshold. This run excludes public network latency, low-end mobile hardware and worst-case syntax. The site shell's existing Google Fonts stylesheet was unavailable on the runner, so fallback fonts were used.

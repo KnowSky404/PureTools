@@ -31,6 +31,7 @@ summary { cursor:pointer; font-weight:600; }
 .diagram { margin:1.5em 0; max-width:100%; }
 .diagram-scroll { max-width:100%; max-height:48rem; overflow:auto; padding:12px; border:1px solid var(--line); border-radius:8px; }
 .diagram svg { display:block; max-width:none; min-width:0; height:auto; }
+.fit-diagrams .diagram-scroll > svg { max-width:100% !important; margin-inline:auto; }
 .math-display,.katex-display { max-width:100%; overflow:auto; padding:4px 0; }
 .math-inline { display:inline-block; max-width:100%; overflow-x:auto; vertical-align:middle; }
 .footnotes { font-size:.9em; border-top:1px solid var(--line); margin-top:2em; }

@@ -1,14 +1,16 @@
 <script lang="ts">
 import {
+  BookOpen,
   Check,
   Clipboard,
+  ClipboardPaste,
   Code2,
   Download,
   FileText,
+  FolderOpen,
   RefreshCw,
   RotateCcw,
   Trash2,
-  Upload,
 } from "lucide-svelte";
 import { onMount } from "svelte";
 import { copyToClipboard } from "$lib/utils/clipboard";
@@ -16,9 +18,19 @@ import {
   COMPREHENSIVE_MARKDOWN_EXAMPLE,
   DEFAULT_MARKDOWN_EXAMPLE,
 } from "$lib/utils/markdown/example";
+import {
+  byteLength,
+  type InputResult,
+  PASTE_HINT,
+  readClipboardText,
+  readLocalFile,
+  validateText,
+} from "$lib/utils/markdown/input";
 import type { MermaidRenderer } from "$lib/utils/markdown/mermaid-renderer";
 import { createRenderSession } from "$lib/utils/markdown/session";
 import { LIMITS } from "$lib/utils/markdown/types";
+
+import PreviewReader from "./PreviewReader.svelte";
 
 type Mode = "enhanced" | "commonmark";
 type Theme = "light" | "dark";
@@ -71,6 +83,8 @@ let warnings = $state<string[]>([]);
 let renderError = $state("");
 let isRendering = $state(false);
 let isComposing = $state(false);
+let readerOpen = $state(false);
+let readerButton: HTMLButtonElement;
 let manualRefreshNeeded = $state(false);
 let copied = $state(false);
 let copyError = $state("");
@@ -78,7 +92,9 @@ let importError = $state("");
 let fileInput = $state<HTMLInputElement | null>(null);
 
 const session = createRenderSession();
-let renderTimer: ReturnType<typeof setTimeout> | null = null;
+// A failed read must not cancel a scheduled preview of the existing source.
+const reads = createRenderSession();
+let renderTimer = $state<ReturnType<typeof setTimeout> | null>(null);
 let copyTimer: ReturnType<typeof setTimeout> | null = null;
 let downloadTimer: ReturnType<typeof setTimeout> | null = null;
 let renderMarkdown: RenderMarkdown | null = null;
@@ -92,7 +108,7 @@ const objectUrls = new Set<string>();
 const inputStats = $derived.by(() => ({
   chars: source.length,
   lines: source ? source.split("\n").length : 0,
-  bytes: getByteLength(source),
+  bytes: byteLength(source),
 }));
 
 const tooLarge = $derived(inputStats.bytes > MAX_INPUT_BYTES);
@@ -107,7 +123,7 @@ const statusLabel = $derived.by(() => {
   if (manualRefreshNeeded) {
     return "Large document — refresh when ready";
   }
-  if (isRendering) {
+  if (isRendering || renderTimer || isComposing) {
     return "Rendering locally…";
   }
   if (warnings.length > 0) {
@@ -134,6 +150,7 @@ onMount(() => {
 
   return () => {
     observer.disconnect();
+    reads.invalidate();
     if (renderTimer) {
       clearTimeout(renderTimer);
     }
@@ -152,13 +169,6 @@ onMount(() => {
     session.invalidate();
   };
 });
-
-function getByteLength(value: string): number {
-  if (typeof TextEncoder === "undefined") {
-    return value.length;
-  }
-  return new TextEncoder().encode(value).byteLength;
-}
 
 function invalidateAndSchedule(delay = RENDER_DELAY_MS, force = false): void {
   const version = session.invalidate();
@@ -292,12 +302,14 @@ function createLazyMermaidRenderer(): MermaidRenderer {
 }
 
 function handleSourceInput(event: Event): void {
+  reads.invalidate();
   source = (event.currentTarget as HTMLTextAreaElement).value;
   importError = "";
   invalidateAndSchedule();
 }
 
 function handleCompositionStart(): void {
+  reads.invalidate();
   isComposing = true;
   session.invalidate();
   isRendering = false;
@@ -321,20 +333,17 @@ function handleModeChange(nextMode: Mode): void {
   invalidateAndSchedule(0);
 }
 
-function replaceSource(nextSource: string, action: string): boolean {
-  if (
-    source.trim() &&
-    source !== nextSource &&
-    !confirm(`Replace the current Markdown with ${action}?`)
-  ) {
-    return false;
+function replaceSource(nextSource: string, action: string): void {
+  if (source && source !== nextSource && !confirm(`Replace the current Markdown with ${action}?`)) {
+    return;
   }
+  reads.invalidate();
+  importError = "";
   source = nextSource;
   if (!nextSource) {
     previewDocument = makeEmptyPreviewDocument(theme);
   }
   invalidateAndSchedule(0);
-  return true;
 }
 
 function handleExample(): void {
@@ -379,49 +388,52 @@ function handleImportClick(): void {
   fileInput?.click();
 }
 
-async function handleFile(event: Event): Promise<void> {
-  const input = event.currentTarget as HTMLInputElement;
-  const file = input.files?.[0];
-  input.value = "";
+async function importDocument(read: Promise<InputResult>, action: string): Promise<void> {
+  const version = reads.invalidate();
   importError = "";
-  if (!file) {
+  const result = await read;
+  if (!reads.isCurrent(version)) {
     return;
   }
-  if (!/\.(?:md|markdown|txt)$/iu.test(file.name)) {
-    importError = "Choose a .md, .markdown, or .txt file.";
+  if ("error" in result) {
+    importError = result.error;
     return;
   }
-  if (file.size > MAX_INPUT_BYTES) {
-    importError = `This file is larger than the ${Math.round(MAX_INPUT_BYTES / 1000)} KB limit.`;
+  replaceSource(result.text, action);
+}
+
+function handleFile(event: Event): void {
+  const input = event.currentTarget as HTMLInputElement;
+  if (input.files?.length) {
+    void importDocument(readLocalFile(input.files), "the selected file");
+  }
+  input.value = "";
+}
+
+function handlePaste(event: ClipboardEvent): void {
+  reads.invalidate();
+  importError = "";
+  const data = event.clipboardData;
+  if (data?.files.length || data?.types.includes("Files")) {
+    event.preventDefault();
+    void importDocument(readLocalFile(data.files), "the pasted file");
     return;
   }
-  const importVersion = session.invalidate();
-  if (renderTimer) {
-    clearTimeout(renderTimer);
-    renderTimer = null;
+
+  // Keep native insertion, selection and undo for plain text.
+  const editor = event.currentTarget as HTMLTextAreaElement;
+  const text = data?.getData("text/plain");
+  if (!text) {
+    event.preventDefault();
+    importError = PASTE_HINT;
+    return;
   }
-  isRendering = false;
-  try {
-    let buffer: ArrayBuffer;
-    try {
-      buffer = await file.arrayBuffer();
-    } catch {
-      importError = "Could not read this file as UTF-8 text.";
-      return;
-    }
-    const text = new TextDecoder("utf-8", { fatal: true }).decode(buffer);
-    if (!session.isCurrent(importVersion)) {
-      return;
-    }
-    if (getByteLength(text) > MAX_INPUT_BYTES) {
-      importError = `This file is larger than the ${Math.round(MAX_INPUT_BYTES / 1000)} KB limit.`;
-      return;
-    }
-    if (!replaceSource(text, file.name)) {
-      invalidateAndSchedule(0);
-    }
-  } catch {
-    importError = "The file is not valid UTF-8 Markdown text.";
+  const result = validateText(
+    editor.value.slice(0, editor.selectionStart) + text + editor.value.slice(editor.selectionEnd),
+  );
+  if ("error" in result) {
+    event.preventDefault();
+    importError = result.error;
   }
 }
 
@@ -453,9 +465,13 @@ function handleRefresh(): void {
           class="hidden"
           onchange={handleFile}
         />
-        <button class="toolbar-button" type="button" onclick={handleImportClick} title="Import UTF-8 Markdown">
-          <Upload size={13} />
-          Import
+        <button class="toolbar-button" type="button" onclick={handleImportClick} title="Open local UTF-8 Markdown">
+          <FolderOpen size={13} />
+          Open file
+        </button>
+        <button class="toolbar-button" type="button" onclick={() => importDocument(readClipboardText(), "clipboard text")}>
+          <ClipboardPaste size={13} />
+          Paste text
         </button>
         <button class="toolbar-button" type="button" onclick={handleExample} title="Load comprehensive Markdown example">
           <RotateCcw size={13} />
@@ -514,7 +530,11 @@ function handleRefresh(): void {
       {statusLabel}
       {#if warnings.length > 0}<span class="text-amber-600 dark:text-amber-400">{warnings.join(" ")}</span>{/if}
     </div>
-    <div class="flex items-center gap-2">
+    <div class="flex flex-wrap items-center gap-2">
+      <button class="toolbar-button" type="button" bind:this={readerButton} aria-haspopup="dialog" onclick={() => (readerOpen = true)} disabled={tooLarge}>
+        <BookOpen size={13} />
+        Open reader
+      </button>
       <button class="toolbar-button" type="button" onclick={handleRefresh} disabled={isRendering}>
         <RefreshCw size={13} />
         Refresh preview
@@ -546,6 +566,8 @@ function handleRefresh(): void {
         id="markdown-source"
         bind:value={source}
         oninput={handleSourceInput}
+        onpaste={handlePaste}
+        aria-describedby="paste-help"
         oncompositionstart={handleCompositionStart}
         oncompositionend={handleCompositionEnd}
         spellcheck="false"
@@ -553,6 +575,9 @@ function handleRefresh(): void {
         placeholder="Write Markdown here…"
         class="min-h-[38rem] flex-1 resize-y rounded-xl border border-neutral-200 bg-neutral-50 px-4 py-3 font-mono text-sm leading-6 text-neutral-900 outline-none transition focus:border-indigo-400 focus:bg-white focus:ring-4 focus:ring-indigo-500/10 dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-100 dark:focus:bg-neutral-900"
       ></textarea>
+      <p id="paste-help" class="mt-2 text-xs text-neutral-500 dark:text-neutral-400">
+        Paste text or one .md, .markdown or .txt file here (Ctrl+V / ⌘V). Up to 512 KiB.
+      </p>
     </section>
 
     <section class:hidden={activeView === "edit"} class:mobile-split-preview={activeView === "split"} class="flex min-h-[42rem] flex-col rounded-2xl border border-neutral-200 bg-white p-4 shadow-sm dark:border-neutral-800 dark:bg-neutral-900">
@@ -587,6 +612,20 @@ function handleRefresh(): void {
     <p class="mt-3 border-t border-neutral-100 pt-3 text-neutral-400 dark:border-neutral-800">Renderer baseline: remark-parse 11.0.0, remark-gfm 4.0.1, KaTeX 0.19.0, Mermaid 12.1.0. All processing stays in this browser tab.</p>
   </details>
 </div>
+
+{#if readerOpen}
+  <PreviewReader
+    {previewDocument}
+    status={statusLabel}
+    error={renderError}
+    manual={manualRefreshNeeded}
+    refresh={handleRefresh}
+    close={() => {
+      readerOpen = false;
+      readerButton.focus();
+    }}
+  />
+{/if}
 
 <style>
   .toolbar-button {
