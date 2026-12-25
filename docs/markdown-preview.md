@@ -63,3 +63,20 @@ This is a good fit for the existing browser tool. The Markdown parser, isolated 
 ### Acceptance and performance
 
 Run Bun unit tests, browser-boundary and Svelte checks, production build and the existing Playwright suite. Add browser cases for the inputs, concurrency, strict rendering, layout, accessibility and network boundaries above. Measure synthetic production cold route to first preview, first diagram, warm edits, multiple diagrams, popup open and large manual refresh. Include the debounce in edit times. Check that plain Markdown fetches no optional math or diagram engines, large edits trigger no parse until refresh, and reader controls cause zero additional parser calls. Report the browser, fixture sizes and observations. Timing is diagnostic, not a CI threshold or a guarantee for pathological inputs.
+
+### Synthetic performance check
+
+Measured the production build on loopback with headless Chromium 149.0.7827.0, a 1366 × 800 viewport and three fresh browser contexts on one Linux runner. Each context started at the tool route. The endpoint was the preview iframe load with the expected heading and SVG count. Input timings include the 300 ms debounce. Manual timings start at the refresh click after a 500 ms idle check. Times are in milliseconds.
+
+| Interaction | Median | Range |
+| --- | ---: | ---: |
+| Navigation to default preview | 168 | 153–356 |
+| First four-node TD diagram | 793 | 782–974 |
+| Edit to five nodes, engine warm | 361 | 358–363 |
+| Five 12-node diagrams alternating LR and TD | 617 | 593–627 |
+| Open the reader on those five diagrams | 27 | 22–36 |
+| Automatic preview at 65,536 bytes | 344 | 339–359 |
+| Manual refresh at 65,537 bytes | 35 | 32–39 |
+| Manual refresh at 524,288 bytes | 197 | 196–212 |
+
+The size fixtures repeated short ASCII prose in paragraphs. Instrumenting the host's DOMParser showed no extra preview parse on reader open and none during the idle interval above 64 KiB. Each text refresh produced one parse. The default document requested no Mermaid frame. The first diagram loaded a roughly 5.19 MB uncompressed frame asset. Keep the lazy import, debounce and manual threshold. This run excludes public network latency, low-end mobile hardware and worst-case syntax. The site shell's existing Google Fonts stylesheet was unavailable on the runner, so fallback fonts were used.
